@@ -15,6 +15,11 @@
 #define BAR_prop_text 2
 #define BAR_prop_id_foo 3
 
+#ifdef OBX_SANITIZER_ACTIVE_SCUDO
+// Not defined here (weak references do not pull archive members), so it binds to the lib's export like Scudo's does
+extern const char* __scudo_default_options(void) __attribute__((weak));
+#endif
+
 obx_err printError() {
     printf("Unexpected error: %d, %d (%s)\n", obx_last_error_code(), obx_last_error_secondary(),
            obx_last_error_message());
@@ -175,6 +180,13 @@ int main(int argc, char* args[]) {
 
     printf("Testing libobjectbox version %s, core version: %s\n", obx_version_string(), obx_version_core_string());
     printf("Result array support: %d\n", obx_has_feature(OBXFeature_ResultArray));
+
+#ifdef OBX_SANITIZER_ACTIVE_SCUDO
+    if (!__scudo_default_options) {  // E.g. linking with --exclude-libs hid the GWP-ASan settings from Scudo
+        printf("The lib does not export the Scudo hook __scudo_default_options()\n");
+        return 1;
+    }
+#endif
 
     if (argc >= 2 && strcmp(args[1], "--in-memory-wal") == 0) {
         printf("Enable in-memory WAL\n");

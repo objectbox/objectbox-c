@@ -14,7 +14,7 @@ box.put({.text = "Buy milk"});
 
 See [ObjectBox C and C++ docs](https://cpp.objectbox.io/) for API details.
 
-**Latest version: 6.0.0-rc** (2026-11-13).
+**Latest version: 6.0.0-rc2** (2026-12-20).
 See [changelog](CHANGELOG.md) for more details.
 
 ## Table of Contents:
@@ -103,6 +103,7 @@ Supported platforms
 * macOS 64-bit
 * Windows 32-bit
 * Windows 64-bit
+* Windows ARM64
 * WebAssembly (WASM)
 
 Note that e.g. our Android SDK (part of [another repo](https://github.com/objectbox/objectbox-java))
@@ -145,3 +146,7 @@ License
     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
     See the License for the specific language governing permissions and
     limitations under the License.
+
+The ObjectBox library binaries contain third-party code whose licenses require attribution.
+Its notices are included in the library archives as `THIRD-PARTY-NOTICES.txt`;
+please include them when you distribute your application with the ObjectBox library.

@@ -44,7 +44,7 @@ tty -s || quiet=true
 
 # Note: optional arguments like "--quiet" shifts argument positions in the case block above
 
-version=${1:-6.0.0-rc}
+version=${1:-6.0.0-rc2}
 os=${2:-$(uname)}
 arch=${3:-$(uname -m)}
 echo "Base config: OS ${os} and architecture ${arch}"
@@ -224,7 +224,16 @@ echo "Extracting into ${targetDir}..."
 mkdir -p "${targetDir}"
 
 if [[ "$archiveExt" == "zip" ]]; then
-  unzip "${archiveFile}" -d "${targetDir}"
+  if [ -x "$(command -v unzip)" ]; then
+    unzip "${archiveFile}" -d "${targetDir}"
+  elif [ -x "$(command -v cygpath)" ]; then
+    # Git for Windows dropped unzip (2.56.1.2; git-for-windows/git#6585), but the tar.exe of Windows (bsdtar) reads zip.
+    # Note: the "tar" on the PATH is GNU tar there, which does not; thus also pass Windows paths.
+    "$(cygpath --sysdir)/tar.exe" -xf "$(cygpath --windows "${archiveFile}")" -C "$(cygpath --windows "${targetDir}")"
+  else
+    echo "Error: unzip not found; please install it to extract ${archiveFile}"
+    exit 1
+  fi
 else
   tar -xzf "${archiveFile}" -C "${targetDir}"
 fi
@@ -272,13 +281,19 @@ fi
 
 if ${installLibrary:-false}; then
     echo "Installing ${libDirectory}/${libFileName}"
-    $sudo cp "${targetDir}/lib/${libFileName}" ${libDirectory}
+    if [ -e "${libDirectory}" ] && [ ! -d "${libDirectory}" ]; then
+        echo "Error installing the library: ${libDirectory} exists, but is not a directory"
+        echo "(Earlier versions of this script created it if the directory was missing: remove it and try again)"
+        exit 1
+    fi
+    $sudo mkdir -p "${libDirectory}" # /usr/local/lib was missing on a macOS 15 system: cp created a file of that name
+    $sudo cp "${targetDir}/lib/${libFileName}" "${libDirectory}/"
 
     if [ -x "$(command -v ldconfig)" ]; then
         $sudo ldconfig "${libDirectory}"
         libInfo=$(ldconfig -p | grep "${libFileName}" || true)
     else
-        libInfo=$(ls -lh ${libDirectory}/* | grep "${libFileName}" || true) # globbing would give "no such file" error
+        libInfo=$(ls -lh "${libDirectory}"/* | grep "${libFileName}" || true) # globbing would give "no such file" error
     fi
 
     if [ -z "${libInfo}" ]; then

@@ -404,7 +404,7 @@ public:
     }
 
     /// Set the maximum number of readers (related to read transactions.
-    /// "Readers" are an finite resource for which we need to define a maximum number upfront.
+    /// "Readers" are a finite resource for which we need to define a maximum number upfront.
     /// The default value is enough for most apps and usually you can ignore it completely.
     /// However, if you get the OBX_ERROR_MAX_READERS_EXCEEDED error, you should verify your threading.
     /// For each thread, ObjectBox uses multiple readers.
@@ -516,7 +516,7 @@ public:
     /// Hitting this limit usually hints that async processing cannot keep up;
     /// data is produced at a faster rate than it can be persisted in the background.
     /// In that case, increasing this value is not the only alternative; other values might also optimize
-    /// throughput. For example, increasing maxInTxDurationMicros may help too.
+    /// throughput. For example, increasing the max. TX duration may help too, see asyncMaxInTxDuration().
     Options& asyncMaxQueueLength(size_t value) {
         obx_opt_async_max_queue_length(opt, value);
         return *this;
@@ -978,6 +978,15 @@ public:
 
     /// Cumulative change (delta) of data size by this pending transaction (uncommitted).
     int64_t getDataSizeChange() const;
+
+    /// True if no other transaction of the store was active in the current thread when this one was created (not
+    /// nested). Only top level transactions are relevant on the DB level, e.g. success() commits only top level ones.
+    /// @throws if this Transaction was already closed or moved
+    bool isTopLevel() const;
+
+    /// True if this was created as a read transaction (TxMode::READ), even if nested in a write transaction.
+    /// @throws if this Transaction was already closed or moved
+    bool isReadOnly() const;
 };
 
 #ifdef OBX_CPP_FILE
@@ -1024,6 +1033,10 @@ int64_t Transaction::getDataSizeChange() const {
     internal::checkErrOrThrow(obx_txn_data_size(cPtr(), nullptr, &sizeChange));
     return sizeChange;
 }
+
+bool Transaction::isTopLevel() const { return obx_txn_is_top_level(cPtr()); }  // Cannot fail for a non-null txn
+
+bool Transaction::isReadOnly() const { return obx_txn_is_read_only(cPtr()); }  // Cannot fail for a non-null txn
 
 Transaction Store::tx(TxMode mode) { return Transaction(*this, mode); }
 Transaction Store::txRead() { return tx(TxMode::READ); }
@@ -1129,7 +1142,7 @@ const OBX_id_array cIdArrayRef(const std::vector<obx_id>& ids);
 
 /// Consumes an OBX_id_array, producing a vector of IDs and freeing the array afterwards.
 /// Must be called right after the C-API call producing cIds in order to check and throw on error correctly.
-/// Example: idVectorOrThrow(obx_query_find_ids(cQuery_, offset_, limit_))
+/// Example: idVectorOrThrow(obx_query_find_ids(cQuery_))
 /// Note: even if this function throws the given OBX_id_array is freed.
 std::vector<obx_id> idVectorOrThrow(OBX_id_array* cIds);
 
@@ -1182,7 +1195,7 @@ public:
 protected:
     virtual obx_qb_cond applyTo(OBX_query_builder* cqb, bool isRoot) const = 0;
 
-    /// Allows Box<EntityT> call the private applyTo() when creating a query.
+    /// Allows Box<EntityT> call the protected applyTo() when creating a query.
     /// Partial specialization template friendship is not possible: `template <class T> friend class Box`.
     /// Therefore, we create an internal function that does the job for us.
     /// Note: this is actually not a method but an inline function and only seems visible in the current file.
@@ -1939,9 +1952,9 @@ public:
 
     /// Take ownership of an OBX_query_builder.
     ///
-    /// *Example:**
+    /// **Example:**
     ///
-    ///          QueryBuilder innerQb(obx_qb_link_property(outerQb.cPtr(), linkPropertyId), false)
+    ///          QueryBuilder innerQb(store, obx_qb_link_property(outerQb.cPtr(), linkPropertyId), false)
     explicit QueryBuilderBase(Store& store, OBX_query_builder* ptr, bool isRoot)
         : store_(store), cQueryBuilder_(ptr), entityId_(obx_qb_type_id(cQueryBuilder_)), isRoot_(isRoot) {
         internal::checkPtrOrThrow(cQueryBuilder_, "Can not create query builder");
@@ -2028,6 +2041,15 @@ public:
     /// @return the reference to the same QueryBuilder for fluent interface.
     QueryBuilderBase& with(const QueryCondition& condition) {
         internalApplyCondition(condition, cQueryBuilder_, true);
+        return *this;
+    }
+
+    /// Query hint for the condition added last (a single condition, not a combination): do not look it up in the
+    /// index of its property, but check it per object instead. Use it for broad conditions (matching a large share
+    /// of all objects), e.g. as filters of a nearest neighbor search; see obx_qb_ignore_index().
+    /// @return the reference to the same QueryBuilder for fluent interface.
+    QueryBuilderBase& ignoreIndex() {
+        internal::checkErrOrThrow(obx_qb_ignore_index(cQueryBuilder_));
         return *this;
     }
 
@@ -2150,7 +2172,6 @@ public:
     /// Create a link based on a property-relation (to-one).
     /// \note Returned QueryBuilder switches context, make sure to call build() on the root QueryBuilder.
     /// @param rel the relation property, with source EntityT represented by this QueryBuilder.
-    /// @param condition a condition or a group of conditions to apply on the linked entity
     /// @return the linked QueryBuilder; "switches context" to the linked entity.
     template <typename RelTargetEntityT>
     QueryBuilder<RelTargetEntityT> link(RelationProperty<EntityT, RelTargetEntityT> rel) {
@@ -2201,6 +2222,13 @@ public:
     QueryBuilder& nearestNeighborsFloat32(Property<EntityT, OBXPropertyType_FloatVector> vectorProperty,
                                           const std::vector<float>& queryVector, size_t resultCount) {
         QueryBuilderBase::nearestNeighborsFloat32(vectorProperty.id(), queryVector.data(), resultCount);
+        return *this;
+    }
+
+    /// Query hint for the condition added last: check it per object instead of using the index of its property;
+    /// see QueryBuilderBase::ignoreIndex().
+    QueryBuilder& ignoreIndex() {
+        QueryBuilderBase::ignoreIndex();
         return *this;
     }
 
@@ -2366,6 +2394,13 @@ public:
         return *this;
     }
 
+    /// Switches the query hint to ignore the index for the condition on the given property on or off;
+    /// see QueryBuilderBase::ignoreIndex() and obx_query_param_ignore_index().
+    QueryBase& setParameterIgnoreIndex(obx_schema_id entityId, obx_schema_id propertyId, bool ignore) {
+        internal::checkErrOrThrow(obx_query_param_ignore_index(cQuery_, entityId, propertyId, ignore));
+        return *this;
+    }
+
     /// For a nearest neighbor search: sets the search level, the preferred way to trade search speed for quality
     /// (recall); replaces the previously set oversample and rescore parameters. See OBXHnswSearchLevel and
     /// obx_query_param_vector_search_level().
@@ -2450,7 +2485,7 @@ public:
         OBX_VERIFY_STATE(cQuery_);
 
         CollectingVisitor<EntityT> visitor;
-        obx_query_visit(cQuery_, CollectingVisitor<EntityT>::visit, &visitor);
+        internal::checkErrOrThrow(obx_query_visit(cQuery_, CollectingVisitor<EntityT>::visit, &visitor));
         return std::move(visitor.items);
     }
 
@@ -2460,7 +2495,7 @@ public:
         OBX_VERIFY_STATE(cQuery_);
 
         CollectingVisitorUniquePtr<EntityT> visitor;
-        obx_query_visit(cQuery_, CollectingVisitorUniquePtr<EntityT>::visit, &visitor);
+        internal::checkErrOrThrow(obx_query_visit(cQuery_, CollectingVisitorUniquePtr<EntityT>::visit, &visitor));
         return std::move(visitor.items);
     }
 
@@ -2470,9 +2505,10 @@ public:
         OBX_VERIFY_STATE(cQuery_);
 
         OBX_bytes_score_array* cResult = obx_query_find_with_scores(cQuery_);
+        if (cResult == nullptr) internal::throwLastError();
 
         std::vector<std::pair<EntityT, double>> result(cResult->count);
-        for (int i = 0; i < cResult->count; ++i) {
+        for (size_t i = 0; i < cResult->count; ++i) {
             std::pair<EntityT, double>& entry = result[i];
             const OBX_bytes_score& bytesScore = cResult->bytes_scores[i];
             EntityT::_OBX_MetaInfo::fromFlatBuffer(bytesScore.data, bytesScore.size, entry.first);
@@ -2651,6 +2687,14 @@ public:
         return *this;
     }
 
+    /// Switches the query hint to ignore the index for the condition on the given property on or off;
+    /// see QueryBuilderBase::ignoreIndex().
+    template <typename PropertyEntityT, OBXPropertyType PropertyType>
+    Query& setParameterIgnoreIndex(Property<PropertyEntityT, PropertyType> property, bool ignore) {
+        QueryBase::setParameterIgnoreIndex(entityId<PropertyEntityT>(), property.id(), ignore);
+        return *this;
+    }
+
     /// For a nearest neighbor search: sets the search level, the preferred way to trade search speed for quality
     /// (recall); replaces the previously set oversample and rescore parameters. See OBXHnswSearchLevel.
     template <typename PropertyEntityT>
@@ -2817,7 +2861,7 @@ public:
     }
 
     /// Low-level API: read an object as FlatBuffers bytes from the database.
-    /// @return true on success, false if the ID was not found, in which case outObject is untouched.
+    /// @return true on success, false if the ID was not found, in which case data and size are untouched.
     bool get(CursorTx& cTx, obx_id id, const void** data, size_t* size) {
         obx_err err = obx_cursor_get(cTx.cPtr(), id, data, size);
         if (err == OBX_NOT_FOUND) return false;
@@ -3144,7 +3188,7 @@ public:
 
     /// Fetch IDs of all objects in this Box related to the given object (typically from another Box).
     /// Used for a stand-alone relation and its "regular" direction; this Box represents the target of the relation.
-    /// @param relationId ID of a standalone relation, whose target type matches this Box
+    /// @param toManyRel a standalone relation, whose target type matches this Box
     /// @param objectId object ID of the relation source type (typically from another Box)
     /// @returns resulting IDs representing objects in this Box
     /// @todo improve docs by providing an example with a clear distinction between source and target type
@@ -3155,7 +3199,7 @@ public:
 
     /// Fetch IDs of all objects in this Box related to the given object (typically from another Box).
     /// Used for a stand-alone relation and its "backlink" direction; this Box represents the source of the relation.
-    /// @param relationId ID of a standalone relation, whose source type matches this Box
+    /// @param toManyRel a standalone relation, whose source type matches this Box
     /// @param objectId object ID of the relation target type (typically from another Box)
     /// @returns resulting IDs representing objects in this Box
     template <typename TargetEntityT>
@@ -3574,7 +3618,7 @@ public:
     void consolidateNodeConflictsAsync();
 
     /// Gets the number of currently tracked node conflicts (non-unique nodes at the same path).
-    /// This count gets resent when conflicts get consolidated.
+    /// This count gets reset when conflicts get consolidated.
     /// Only tracked if OBXTreeOptionFlags_DetectNonUniqueNodes (or OBXTreeOptionFlags_AutoConsolidateNonUniqueNodes) is
     /// set.
     size_t nodeConflictCount() { return obx_tree_node_conflict_count(cTree_); }
@@ -3681,13 +3725,19 @@ class LeavesInfo {
     LeavesInfo(OBX_tree_leaves_info* cLeavesInfo) : cLeavesInfo_(cLeavesInfo) {}
 
 public:
+    /// Move constructor "stealing" the C resource from the source
+    LeavesInfo(LeavesInfo&& source) noexcept : cLeavesInfo_(source.cLeavesInfo_) { source.cLeavesInfo_ = nullptr; }
+
     ~LeavesInfo() { obx_tree_leaves_info_free(cLeavesInfo_); }
+
+    /// Can't be copied, single owner of C resources is required (to avoid double-free during destruction)
+    LeavesInfo(const LeavesInfo&) = delete;
 
     /// Gets the number of leaves.
     size_t size() { return obx_tree_leaves_info_size(cLeavesInfo_); }
 
     /// Gets the path of a given leaf (by index).
-    /// @returns a C string that is valid until
+    /// @returns a C string that is valid until this LeavesInfo is destroyed
     const char* leafPathCString(size_t index) { return obx_tree_leaves_info_path(cLeavesInfo_, index); }
 
     /// Gets the path of a given leaf (by index).

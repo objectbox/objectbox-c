@@ -3,6 +3,10 @@ name: CI
 on:
   push:
   pull_request:
+  # Verifies a release once its binaries are available: the release commit already refers to its version,
+  # so the runs for its pushes (branch and tag) fail to download the library
+  release:
+    types: [ published ]
 
 permissions:
   contents: read

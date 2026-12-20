@@ -4,7 +4,7 @@ cmake_minimum_required(VERSION 3.5...4.0)
 # This CMake file has the following purposes:
 # * Define the ObjectBox library target (target name "objectbox"; or, if the sync variant is used, "objectbox-sync")
 # * Fetch (download) the ObjectBoxGenerator CMake
-# * Unless this CMake is consumed from a user project, add the sub-projects (tests and examples)
+# * Unless this CMake is consumed from a user project, add the sub-projects (tests)
 #
 # Options are available via plain (not cached) variables that can be declared before fetching this CMake module:
 # * ObjectBoxGenerator_CMAKE_DISABLE: set to ON to skip CMake integration of ObjectBox Generator
@@ -55,7 +55,7 @@ else ()
 
     function(defineObjectBoxLib VARIANT)
         # Configuration updated for each release
-        set(DL_VERSION 6.0.0-rc)
+        set(DL_VERSION 6.0.0-rc2)
 
         # Platform detection and other setup
         set(DL_URL https://github.com/objectbox/objectbox-c/releases/download)
@@ -132,7 +132,7 @@ else ()
                     STATUS DL_STATUS
             )
             if (NOT DL_STATUS EQUAL 0)
-                message(WARNING "Downloading FindObjectBoxGenerator.cmake from URL ${DL_URL} failed")
+                message(WARNING "Downloading FindObjectBoxGenerator.cmake from URL ${OBX_GEN_DL_URL} failed")
             endif ()
         endif ()
     endif ()

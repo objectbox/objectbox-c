@@ -1,30 +1,69 @@
 ObjectBox C and C++ API Changelog
 =================================
 
+6.0.0-rc2 (2026-12-20)
+----------------------
+* Queries: "in" (one of) conditions on indexed integer properties (int, long, date, relation) now use the index
+  instead of checking all objects.
+* New query hint `obx_qb_ignore_index()` (C++: `QueryBuilder::ignoreIndex()`): the previous condition is checked per
+  object instead of using the index of its property.
+  This speeds up broad conditions (matching most objects), especially as filters of a vector search:
+  e.g. with an indexed filter matching all of 100k objects, a search took 33x the time of the unfiltered search,
+  and 1.6x with the hint. Not meant for narrow filters, which are better served by the index.
+  Built queries switch it with `obx_query_param_ignore_index()` and `obx_query_param_alias_ignore_index()`
+  (C++: `Query::setParameterIgnoreIndex()`), e.g. depending on the values of the condition.
+* New `obx_txn_is_top_level()` checks if a transaction is a top level (not nested) one, e.g. to know if
+  `obx_txn_success()` commits; C++: `Transaction::isTopLevel()`
+* New `obx_txn_is_read_only()` checks if a transaction was created as a read transaction;
+  C++: `Transaction::isReadOnly()`
+* Fixed concurrent write transactions failing a commit and then blocking all other writers
+* Fixed indexes missing objects after a model update added a property along with its index: values that objects
+  already had for that property were not indexed, so queries using the index (also vector search) did not find them.
+  Objects have such values e.g. if they were synced from peers using a newer model, or if the property was removed
+  and added again. Note: this applies to model updates from this version on; it does not repair existing indexes.
+* Fixed stale index entries when an indexed property value of an object changed from zero (or an empty string) to
+  null: queries using the index still found the object by its old value, and the entry also stayed when the object
+  was removed. Note: this does not repair existing index entries.
+* Fixed the order of query results by a float or double property having null values: nulls are first by default,
+  but came after negative values and zero
+* Windows: closing a store while a transaction or query was still active waited too long for it to finish
+  (e.g. 16 s instead of 1 s for a transaction)
+* C++: `Query::find()` and `Query::findUniquePtrs()` throw if the query fails; they returned an empty or incomplete
+  result before
+* C++: `Query::findWithScores()` throws if the query fails; it crashed before
+* Vector search: improved caching of vectors, e.g. in concurrent situations
+* `download.sh`: works on Windows without `unzip` installed (uses `tar.exe`)
+* `download.sh`: fixed installing the library on macOS if the directory `/usr/local/lib` does not exist: the script
+  created a file of that name instead and failed ("Error installing the library - not found").
+  If you have this file, remove it.
+
+### Sync
+
+* Mesh Sync: diagnostic data of a mesh node as JSON, e.g. to find separated groups of nodes: connected peers,
+  the latest stored TX logs, stats and endpoints; also the node's library and protocol versions.
+  See `obx_mesh_diagnostics_json()` (C++: `Mesh::diagnosticsJson()`).
+* Mesh Sync: a mesh census collects the diagnostic data from all reachable nodes.
+  An optional listener gets the census so far whenever new reports arrived.
+  Nodes can be configured to only forward census requests or to drop them.
+  See `obx_mesh_request_census()`, `obx_mesh_census_listener_remove()` and `obx_mesh_opt_census_mode()`
+  (C++: `Mesh::requestCensus()`, `MeshOptions::censusMode()`).
+* **Breaking:** Mesh Sync uses a new protocol version (3): nodes do not connect to nodes of previous versions
+* Mesh Sync: improved topology; nodes now choose their connections so that separated groups of nodes join
+* Mesh Sync: with sync filters, changes arriving via the server now also reach nodes that are only in the mesh
+* Mesh Sync: the sync flag `OBXSyncFlags_DebugLogMesh` logs connections at info level (so release builds include
+  them too), e.g. discoveries, connects, disconnects and rejected peers with the reason.
+* Sync client: tells the server again when all its outgoing changes were acknowledged, so the server can clean up
+  the data it keeps for this client to detect changes sent twice. This did not work since version 5.0.
+
 6.0.0-rc (2026-11-13)
 ---------------------
-Lead features: huge vector search improvements, P2P Mesh Sync
+### Highlights
 
-* WebAssembly (WASM): the library is now built as part of releases;
-  also updated the Emscripten toolchain, reducing the binary size significantly
-* Admin: modernized user interface based on Vue.js 3 and Material Design 3
-* Admin: optimized pages now loading faster
-* Android: log messages now use the logcat tag "ObjectBox" (previously "Box")
-* **Breaking:** removed previously deprecated functions from the C API:
-  * `obx_debug_log()` and `obx_debug_log_enabled()`: use `obx_log_level_set()` and `obx_log_level_get()` instead
-  * `obx_qb_contains_key_value_string()`: use `obx_qb_equals_key_value_string()` instead
-  * `obx_qb_any_equals_string()`: use `obx_qb_contains_element_string()` instead
-* **Breaking:** removed previously deprecated members from the C++ API:
-  * `Options(OBX_model*)` constructor: use `Options().model(model)` instead
-  * `Store::debugLog()` and `Store::debugLogEnabled()`: use `Store::logLevelSet()` and `Store::logLevelGet()` instead
-  * String vector query condition `contains()`: use `containsElement()` instead
-  * `Sync::client(store, url, credentials)`: use the builder instead,
-    e.g. `Sync::client(store).url(url).credentials(credentials).build()`
-* Closing a store with an open transaction created in the same thread now aborts the transaction with a warning
-  instead of entering an infinite loop (still a programming error to avoid)
-* New query parameter setters for flex key/value conditions with int and double values:
-  `obx_query_param_key_value_int()`, `obx_query_param_key_value_double()` and their alias variants
-* Internal fixes and improvements
+* Faster vector search, typically 2-4x, while using 1/8 of the memory
+* Late init of vector properties params at runtime (e.g. the number of dimensions)
+* Nearest neighbor (vector) search now allows filtering by other properties
+* Sync: efficient resync, e.g. after changing client variables
+* Sync: P2P Mesh Sync to exchange data without a server
 
 ### Vector search
 
@@ -71,6 +110,29 @@ Lead features: huge vector search improvements, P2P Mesh Sync
 * Reproducible HNSW graph builds, e.g. for tests: `obx_model_property_index_hnsw_random_seed()` seeds the random
   levels of new nodes (default: a random seed)
 * **Breaking:** removed `OBXHnswFlags_ReparationLimitCandidates` (removals are fast now; the flag is ignored if set)
+
+### General improvements and changes 
+
+* WebAssembly (WASM): the library is now built as part of releases;
+  also updated the Emscripten toolchain, reducing the binary size significantly
+* Admin: modernized user interface based on Vue.js 3 and Material Design 3
+* Admin: optimized pages now loading faster
+* Android: log messages now use the logcat tag "ObjectBox" (previously "Box")
+* **Breaking:** removed previously deprecated functions from the C API:
+  * `obx_debug_log()` and `obx_debug_log_enabled()`: use `obx_log_level_set()` and `obx_log_level_get()` instead
+  * `obx_qb_contains_key_value_string()`: use `obx_qb_equals_key_value_string()` instead
+  * `obx_qb_any_equals_string()`: use `obx_qb_contains_element_string()` instead
+* **Breaking:** removed previously deprecated members from the C++ API:
+  * `Options(OBX_model*)` constructor: use `Options().model(model)` instead
+  * `Store::debugLog()` and `Store::debugLogEnabled()`: use `Store::logLevelSet()` and `Store::logLevelGet()` instead
+  * String vector query condition `contains()`: use `containsElement()` instead
+  * `Sync::client(store, url, credentials)`: use the builder instead,
+    e.g. `Sync::client(store).url(url).credentials(credentials).build()`
+* Closing a store with an open transaction created in the same thread now aborts the transaction with a warning
+  instead of entering an infinite loop (still a programming error to avoid)
+* New query parameter setters for flex key/value conditions with int and double values:
+  `obx_query_param_key_value_int()`, `obx_query_param_key_value_double()` and their alias variants
+* Internal fixes and improvements
 
 ### Sync
 

@@ -254,13 +254,13 @@ public:
     }
 
     /// Adds an object to the given message (builder).
-    /// @param id an optional (pass 0 if you don't need it) value that the application can use identify the object
+    /// @param id an optional (pass 0 if you don't need it) value that the application can use to identify the object
     void add(OBXSyncObjectType type, const void* data, size_t size, uint64_t id = 0) {
         internal::checkErrOrThrow(obx_sync_msg_objects_builder_add(cBuilder_, type, data, size, id));
     }
 
     /// Adds a string object to the given message (builder).
-    /// @param id an optional (pass 0 if you don't need it) value that the application can use identify the object
+    /// @param id an optional (pass 0 if you don't need it) value that the application can use to identify the object
     void add(const std::string& object, uint64_t id = 0) {
         add(OBXSyncObjectType_String, object.c_str(), object.size(), id);
     }
@@ -323,7 +323,8 @@ public:
     }
 
     /// Sets the backoff time in milliseconds between peer evictions (default: 30000).
-    /// When an incoming peer has 0 connections but we are full, we evict one existing peer to make room.
+    /// When a newcomer requests a connection but we are full, we may evict one existing peer to make room
+    /// (e.g. if the newcomer has no connections yet, or would connect more peers within 2 hops).
     /// This backoff prevents frequent evictions: after evicting, we wait this long before evicting again.
     MeshOptions& evictionBackoffMillis(int32_t millis) {
         internal::checkErrOrThrow(obx_mesh_opt_eviction_backoff_millis(cOpt_, millis));
@@ -423,6 +424,25 @@ public:
         internal::checkErrOrThrow(obx_mesh_opt_tx_log_max_age_seconds(cOpt_, seconds));
         return *this;
     }
+
+    /// Sets how this node handles the census requests of other nodes (default: OBXMeshCensusMode_On), e.g. to not
+    /// reveal its diagnostics to the mesh; see obx_mesh_opt_census_mode().
+    MeshOptions& censusMode(OBXMeshCensusMode mode) {
+        internal::checkErrOrThrow(obx_mesh_opt_census_mode(cOpt_, mode));
+        return *this;
+    }
+};
+
+/// Listens to a census of the mesh (see Mesh::requestCensus()).
+class MeshCensusListener {
+public:
+    virtual ~MeshCensusListener() = default;
+
+    /// Called whenever new reports of the census arrived, with the census so far as a JSON object: all reports
+    /// received so far and the nodes known, but not reporting; see OBX_mesh_census_listener.
+    /// Called by the mesh sync thread; return quickly, as it is blocked meanwhile.
+    /// Do not close the SyncClient or its Store here: closing waits for the mesh sync thread to end (this very thread).
+    virtual void censusUpdated(const std::string& censusJson) noexcept = 0;
 };
 
 /// A running peer-to-peer mesh sync attached to a SyncClient (via SyncBuilder::mesh()).
@@ -450,6 +470,33 @@ public:
     /// starting have changed, e.g. the user just granted the required permissions. Thread-safe; the actual retry
     /// happens on the mesh sync thread shortly after.
     void retryNetworks() { internal::checkErrOrThrow(obx_mesh_retry_networks(cMesh_)); }
+
+    /// Diagnostic data of this mesh node as JSON, e.g. to find separated groups of nodes (meant for diagnostics only;
+    /// the JSON structure may change); see obx_mesh_diagnostics_json().
+    std::string diagnosticsJson() const {
+        const char* json = obx_mesh_diagnostics_json(cMesh_);
+        internal::checkPtrOrThrow(json, "Can not get mesh diagnostics");
+        return json;
+    }
+
+    /// Starts a census: asks all reachable mesh nodes for their diagnostics, which diagnosticsJson() lists once they
+    /// arrive (partial results possible); see obx_mesh_request_census().
+    /// @param listener optional: called whenever new reports arrived, with the census so far as JSON (by the mesh
+    ///        sync thread). It replaces the listener of the previous call (nullptr: none).
+    ///        It is not owned (this Mesh is only a view): keep it alive until the SyncClient is closed, also after
+    ///        removing or replacing it, as a call may still be in progress on the mesh sync thread.
+    void requestCensus(MeshCensusListener* listener = nullptr) {
+        OBX_mesh_census_listener* cListener = nullptr;
+        if (listener) {
+            cListener = [](const char* censusJson, void* userData) {
+                static_cast<MeshCensusListener*>(userData)->censusUpdated(censusJson);
+            };
+        }
+        internal::checkErrOrThrow(obx_mesh_request_census(cMesh_, cListener, listener));
+    }
+
+    /// Removes the listener given to requestCensus() (if any); see obx_mesh_census_listener_remove().
+    void removeCensusListener() { internal::checkErrOrThrow(obx_mesh_census_listener_remove(cMesh_)); }
 
     /// Gets a u64 value for the given mesh sync statistics counter (useful for testing and diagnostics).
     uint64_t statsU64(OBXMeshStats counterType) const {
@@ -657,13 +704,13 @@ public:
 
     /// Request updates since we last synchronized our database.
     /// @param subscribeForFuturePushes to keep sending us future updates as they come in.
-    /// @see updatesCancel() to stop the updates
+    /// @see cancelUpdates() to stop the updates
     bool requestUpdates(bool subscribeForFuturePushes) {
         return internal::checkSuccessOrThrow(obx_sync_updates_request(cPtr(), subscribeForFuturePushes));
     }
 
     /// Cancel updates from the server so that it will stop sending updates.
-    /// @see updatesRequest()
+    /// @see requestUpdates()
     bool cancelUpdates() { return internal::checkSuccessOrThrow(obx_sync_updates_cancel(cPtr())); }
 
     /// Experimental. Requests a full sync: brings the database up-to-date in a single transaction, without transmitting
@@ -1248,7 +1295,7 @@ public:
     /// @param maxSizeKb Once this maximum size is reached, old history entries are deleted (default 0: no limit).
     /// @param targetSizeKb If this value is non-zero, the deletion of old history entries is extended until reaching
     ///        this target (lower than the maximum) allowing deletion "batching", which may be more efficient.
-    ///        If zero, the deletion stops already stops when reaching the max size (or lower).
+    ///        If zero, the deletion already stops when reaching the max size (or lower).
     void setHistoryMaxSizeKb(uint64_t maxSizeKb, uint64_t targetSizeKb = 0) {
         internal::checkErrOrThrow(obx_sync_server_history_max_size_in_kb(cPtr(), maxSizeKb, targetSizeKb));
     }
